@@ -1,6 +1,6 @@
 import os, json, asyncio, threading
 from io import BytesIO
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from supabase import create_client, Client
 
 _client: Client = None
@@ -30,6 +30,9 @@ def get_client() -> Client:
         key = os.getenv("SUPABASE_SERVICE_KEY")
         _client = create_client(url, key)
     return _client
+
+# The one-time load asked Shopify for every order from this day on.
+SHOPIFY_ORDERS_LOADED_FROM = date(2025, 12, 16)
 
 class Database:
     # ── Sessions ──────────────────────────────────────────────────────────────
@@ -605,6 +608,26 @@ class Database:
     async def upsert_shopify_orders(self, rows):
         for i in range(0, len(rows), 200):
             await _run(get_client().table("shopify_orders").upsert(rows[i:i + 200], on_conflict="id"))
+
+    async def list_shopify_orders(self, from_date, to_date, columns="name,created_at,cancelled_at,financial_status,fulfillment_status,"
+                                  "payment_gateways,is_test,subtotal,discounts,tax,total,current_subtotal,current_shipping,current_total"):
+        """Orders placed on Pakistan-time days from_date..to_date, oldest first."""
+        rows, page = [], 1000
+        while True:
+            res = await _run(get_client().table("shopify_orders").select(columns)
+                             .gte("created_at", f"{from_date}T00:00:00+05:00").lte("created_at", f"{to_date}T23:59:59.999+05:00")
+                             .order("id").range(len(rows), len(rows) + page - 1))
+            rows += res.data
+            if len(res.data) < page:
+                return rows
+
+    async def first_shopify_order_date(self):
+        """First day our copy covers (it was loaded from 16 Dec 2025)."""
+        res = await _run(get_client().table("shopify_orders").select("created_at").order("created_at").limit(1))
+        if not res.data:
+            return None
+        first = datetime.fromisoformat(res.data[0]["created_at"].replace("Z", "+00:00")).date()
+        return min(first, SHOPIFY_ORDERS_LOADED_FROM)
 
     # ── Social media files (bucket from social_media_schema.sql) ─────────────
     # Instagram and Facebook fetch media by public URL, so edited photos and

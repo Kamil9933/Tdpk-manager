@@ -17,7 +17,8 @@ from core.media_edit import EditError
 from core.operations import run_operation, REMOVE_COLOR_WARNING
 from core.intelligence import generate_briefing
 from core.postex import PostexClient, sync_real_fees
-from core.accounting import generate_pnl, straight_line_depreciation, calc_cash_balance, reconcile_postex
+from core.pnl import build_pnl
+from core.accounting import straight_line_depreciation, calc_cash_balance, reconcile_postex
 from core.meta import MetaClient, MetaError
 from core.mcp_server import build_mcp_server, MCPAuthMiddleware
 from core.agent import run_agent_turn, AgentUnavailableError
@@ -1053,7 +1054,10 @@ async def create_printer(request: Request, session=Depends(verify_session)):
 
 @app.put("/api/accounting/printers/{printer_id}")
 async def update_printer(printer_id: str, request: Request, session=Depends(verify_session)):
-    await db.update_printer(printer_id, await request.json())
+    data = await request.json()
+    if "purchase_date" in data:
+        data.setdefault("purchase_date_estimated", False)  # you typed the real one
+    await db.update_printer(printer_id, data)
     return {"ok": True}
 
 @app.delete("/api/accounting/printers/{printer_id}")
@@ -1325,24 +1329,10 @@ async def accounting_pnl(from_date: str = None, to_date: str = None, session=Dep
     if not from_date:
         from_date = (datetime.utcnow() - timedelta(days=30)).date().isoformat()
 
-    shopify_orders = await shopify.get_all_orders_range(from_date, to_date)
-    custom_orders = await db.list_custom_orders(from_date, to_date)
-    vendor_purchases = await db.list_vendor_purchases(from_date, to_date)
-    outsourced_jobs = await db.list_outsourced_jobs(from_date, to_date)
-    expenses = await db.list_expenses(from_date, to_date)
-    employee_payments = await db.list_employee_payments(None, from_date, to_date)
-    printer_maintenance = await db.list_printer_maintenance(None, from_date, to_date)
-    printers = await db.list_printers()
-    postex_payouts = await db.list_postex_payouts(from_date, to_date)
-
-    return generate_pnl(
-        from_date, to_date,
-        shopify_orders=shopify_orders, custom_orders=custom_orders,
-        vendor_purchases=vendor_purchases, outsourced_jobs=outsourced_jobs,
-        expenses=expenses, employee_payments=employee_payments,
-        printer_maintenance=printer_maintenance, printers=printers,
-        postex_payouts=postex_payouts,
-    )
+    try:
+        return await build_pnl(db, shopify, postex, meta, from_date, to_date)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/accounting/export")
 async def accounting_export(from_date: str = None, to_date: str = None, session=Depends(verify_session)):
@@ -1361,10 +1351,25 @@ async def accounting_export(from_date: str = None, to_date: str = None, session=
     w = csv.writer(buf)
     w.writerow([f"TD Shopify Manager -- P&L export {from_date} to {to_date}"])
     w.writerow([])
-    w.writerow(["Revenue (Shopify)", pnl["revenue"]["shopify"]])
-    w.writerow(["Revenue (Custom orders)", pnl["revenue"]["custom_orders"]])
-    w.writerow(["Total revenue", pnl["revenue"]["total"]])
-    w.writerow(["Tax included in revenue", pnl["revenue"]["tax_included"]])
+    r, cash, per = pnl["revenue"], pnl["cash"], pnl["per_order"]
+    w.writerow(["PROFIT STATUS", pnl["profit_status"].upper()])
+    for line in pnl["incomplete_reasons"] + pnl["notes"]:
+        w.writerow(["Note", line])
+    w.writerow([])
+    w.writerow(["Gross sales (Shopify)", r["gross_sales"]])
+    w.writerow(["Discounts", -r["discounts"]])
+    w.writerow(["Returns and cancellations", -r["returns_and_cancellations"]])
+    w.writerow(["Net sales (Shopify)", r["shopify"]])
+    w.writerow(["Delivery charged to customers", r["delivery_charged"]])
+    w.writerow(["Custom orders", r["custom_orders"]])
+    w.writerow(["Total revenue", r["total"]])
+    w.writerow(["Tax included in revenue", r["tax_included"]])
+    if cash:
+        w.writerow([])
+        w.writerow(["Cash received: COD delivered by PostEx", cash["cod_delivered"]])
+        w.writerow(["Cash received: paid online", cash["paid_online"]])
+        w.writerow(["Cash received: custom orders paid directly", cash["custom_orders_direct"]])
+        w.writerow(["Total cash received", cash["received"]])
     w.writerow([])
     w.writerow(["Materials & packaging", pnl["cogs"]["materials_packaging"]])
     w.writerow(["Outsourced production", pnl["cogs"]["outsourced_production"]])
@@ -1375,13 +1380,22 @@ async def accounting_export(from_date: str = None, to_date: str = None, session=
     for cat, amt in pnl["opex"]["by_category"].items():
         w.writerow([f"Expense: {cat}", amt])
     w.writerow(["Total operating expenses", pnl["opex"]["total"]])
-    w.writerow(["Courier fees", pnl["courier_fees"]])
+    w.writerow(["Courier fees (PostEx, incl. tax)", pnl["courier_fees"]])
     w.writerow(["Labor cost", pnl["labor_cost"]])
     w.writerow([])
     w.writerow(["Total costs", pnl["total_costs"]])
-    w.writerow(["Net profit", pnl["net_profit"]])
-    w.writerow(["Margin %", pnl["margin_pct"]])
-    w.writerow(["Estimated cash collected", pnl["cash_collected_estimate"]])
+    w.writerow(["Profit on Shopify sales", pnl["net_profit"]])
+    w.writerow(["Profit on cash received", pnl["cash_profit"]])
+    w.writerow([])
+    w.writerow(["-- Per order --"])
+    for k, v in per.items():
+        w.writerow([k.replace("_", " "), v])
+    if pnl["sales_check"]:
+        w.writerow([])
+        w.writerow(["-- Sales that never reached PostEx --"])
+        w.writerow(["Order", "Date", "Amount", "Reason", "Payment status", "Parcel booked then cancelled"])
+        for x in pnl["sales_check"]["not_in_postex"]:
+            w.writerow([x["order"], x["date"], x["amount"], x["reason"], x["payment_status"], "yes" if x["parcel_booked_then_cancelled"] else ""])
     w.writerow([])
     w.writerow(["-- Vendor purchases --"])
     w.writerow(["Date", "Category", "Description", "Total cost", "Payment status"])

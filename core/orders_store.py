@@ -59,6 +59,20 @@ def order_row(o):
     }
 
 
+async def refresh_if_stale(db, shopify, now, max_age=timedelta(hours=1)):
+    """Reports call this so they include today's orders, not just the last
+    cron tick's. Returns a note for the report if the copy couldn't be
+    brought up to date, else None."""
+    try:
+        last = (await db.get_cost_settings()).get(CURSOR_KEY)
+        if last and now - datetime.fromisoformat(last) < max_age:
+            return None
+        await sync_orders(db, shopify, now)
+        return None
+    except Exception:
+        return "Shopify couldn't be reached, so the newest orders may be missing."
+
+
 async def sync_orders(db, shopify, now=None):
     """Cron hook. The cursor only moves forward after the save succeeded, so a
     failed tick is simply caught up by the next one."""

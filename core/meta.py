@@ -203,6 +203,16 @@ class MetaClient:
             "date_preset": date_preset, "level": level, "limit": 100,
         })
 
+    async def get_spend_by_month(self, since, until):
+        """Whole-account ad spend per calendar month between two YYYY-MM-DD
+        dates, in the account's currency (PKR). Months without spend are
+        left out by Meta."""
+        r = await self._call("GET", f"{self._require(self.ad_account_id, 'META_AD_ACCOUNT_ID')}/insights", {
+            "fields": "spend", "level": "account", "time_increment": "monthly", "limit": 100,
+            "time_range": json.dumps({"since": since, "until": until}),
+        })
+        return [{"month": m["date_start"][:7], "spend": round(float(m.get("spend") or 0), 2)} for m in r.get("data") or []]
+
     async def get_object_fields(self, object_id, fields):
         """Generic read of ANY Graph API object by id with whatever
         comma-separated fields are asked for -- e.g. an ad set's

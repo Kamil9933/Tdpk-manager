@@ -191,15 +191,22 @@ async def _h_queue(m, mcp_server, db):
 
 async def _h_pnl(m, mcp_server, db):
     data = await _call_tool(mcp_server, "get_pnl", {})
-    rev = data.get("revenue") or {}
+    if data.get("error"):
+        return f"Couldn't build the P&L: {data['error']}"
+    rev, cash = data.get("revenue") or {}, data.get("cash") or {}
+    incomplete = data.get("incomplete_reasons") or []
     return (
         f"P&L (last 30 days):\n"
-        f"- Revenue: {_money(rev.get('total'))} (Shopify {_money(rev.get('shopify'))}, custom {_money(rev.get('custom_orders'))})\n"
+        f"- Revenue: {_money(rev.get('total'))} (Shopify {_money(rev.get('shopify'))}, delivery {_money(rev.get('delivery_charged') or 0)}, "
+        f"custom {_money(rev.get('custom_orders'))})\n"
+        + (f"- Cash received: {_money(cash['received'])}\n" if cash else "") +
         f"- COGS: {_money((data.get('cogs') or {}).get('total'))}\n"
         f"- Opex: {_money((data.get('opex') or {}).get('total'))}\n"
         f"- Courier fees: {_money(data.get('courier_fees'))}\n"
         f"- Labor: {_money(data.get('labor_cost'))}\n"
         f"- Net profit: {_money(data.get('net_profit'))} ({data.get('margin_pct','?')}% margin)"
+        + (f"\n- Profit on cash received: {_money(data['cash_profit'])}" if data.get("cash_profit") is not None else "")
+        + ("\nINCOMPLETE: " + " ".join(incomplete) if incomplete else "")
     )
 
 

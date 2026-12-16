@@ -46,7 +46,8 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
-from core.accounting import generate_pnl, straight_line_depreciation, calc_cash_balance, reconcile_postex
+from core.pnl import build_pnl
+from core.accounting import straight_line_depreciation, calc_cash_balance, reconcile_postex
 from core.meta import MetaError
 from core.operations import run_operation, REMOVE_COLOR_WARNING
 from core.filament import deduct_filament_for_order, compute_filament_status
@@ -1033,26 +1034,20 @@ def build_mcp_server(shopify, postex, db, meta, resolve_scope) -> FastMCP:
     # ── Accounting: reads ────────────────────────────────────────────────────
     @mcp.tool()
     async def get_pnl(from_date: Optional[str] = None, to_date: Optional[str] = None) -> dict:
-        """Profit & loss for a date range: revenue (Shopify + custom orders),
-        COGS (materials, outsourced production, printer maintenance +
-        depreciation), operating expenses by category, courier fees, labor, net
-        profit and margin. Cash-basis, not compliance-grade accrual accounting."""
+        """Profit & loss for a date range from the real sources: Shopify net
+        sales and delivery charged (our full order copy, not the 60-day API),
+        cash actually received (PostEx COD + online + custom orders), Meta ad
+        spend, PostEx fees, depreciation and everything logged in Accounts.
+        Gives two profits: net_profit on Shopify sales and cash_profit on cash
+        received. If profit_status is "incomplete", always say so and why
+        (incomplete_reasons). sales_check lists the orders that never reached
+        PostEx, each marked prepaid, cancelled, unfulfilled or unknown.
+        per_order has average order value, ads, courier and returns."""
         fd, td = _default_range(from_date, to_date, 30)
-        shopify_orders = await shopify.get_all_orders_range(fd, td)
-        custom_orders = await db.list_custom_orders(fd, td)
-        vendor_purchases = await db.list_vendor_purchases(fd, td)
-        outsourced_jobs = await db.list_outsourced_jobs(fd, td)
-        expenses = await db.list_expenses(fd, td)
-        employee_payments = await db.list_employee_payments(None, fd, td)
-        printer_maintenance = await db.list_printer_maintenance(None, fd, td)
-        printers = await db.list_printers()
-        postex_payouts = await db.list_postex_payouts(fd, td)
-        return generate_pnl(
-            fd, td, shopify_orders=shopify_orders, custom_orders=custom_orders,
-            vendor_purchases=vendor_purchases, outsourced_jobs=outsourced_jobs,
-            expenses=expenses, employee_payments=employee_payments,
-            printer_maintenance=printer_maintenance, printers=printers, postex_payouts=postex_payouts,
-        )
+        try:
+            return await build_pnl(db, shopify, postex, meta, fd, td)
+        except ValueError as e:
+            return {"error": str(e)}
 
     @mcp.tool()
     async def get_postex_reconciliation(days: int = 30) -> dict:
@@ -1208,6 +1203,7 @@ def build_mcp_server(shopify, postex, db, meta, resolve_scope) -> FastMCP:
         vendor_id: Optional[str] = None, purchase_cost: Optional[float] = None,
         purchase_date: Optional[str] = None, useful_life_years: Optional[float] = None,
         salvage_value: Optional[float] = None, status: Optional[str] = None,
+        purchase_date_estimated: Optional[bool] = None,
     ) -> dict:
         """Update an existing printer's record -- e.g. backfilling purchase_cost
         and purchase_date on a printer that was added before its real cost was
@@ -1221,6 +1217,8 @@ def build_mcp_server(shopify, postex, db, meta, resolve_scope) -> FastMCP:
             "purchase_date": purchase_date, "useful_life_years": useful_life_years,
             "salvage_value": salvage_value, "status": status,
         }.items() if v is not None}
+        if purchase_date is not None or purchase_date_estimated is not None:
+            data["purchase_date_estimated"] = bool(purchase_date_estimated)  # a date given without this is the real one
         if not data:
             return {"ok": False, "error": "Nothing to update -- pass at least one field."}
         await db.update_printer(printer_id, data)

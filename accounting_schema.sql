@@ -191,3 +191,6 @@ alter table employee_payments        enable row level security;
 alter table cash_accounts            enable row level security;
 alter table cash_transactions        enable row level security;
 alter table postex_payouts           enable row level security;
+
+-- True while a purchase date is a best guess; cleared when the real one is entered.
+alter table printers add column if not exists purchase_date_estimated boolean not null default false;
