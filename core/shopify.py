@@ -147,24 +147,27 @@ class ShopifyClient:
         data = await self._get("/orders.json", params)
         return data.get("orders", [])
 
+    async def _page_orders(self, params):
+        """Every matching order, newest first. Starts at since_id=0 because
+        that makes Shopify return orders by ascending id; without it page one
+        is the NEWEST 250, and since_id from there repeats them and silently
+        drops everything older."""
+        orders, params = [], {**params, "since_id": 0}
+        while True:
+            batch = (await self._get("/orders.json", params)).get("orders", [])
+            orders.extend(batch)
+            if len(batch) < params["limit"]:
+                break
+            params["since_id"] = max(o["id"] for o in batch)
+        return sorted(orders, key=lambda o: o["id"], reverse=True)
+
     async def get_all_orders(self, status="any", days=30):
         from datetime import datetime, timedelta
-        orders = []
         params = {"limit": 250, "status": status}
         if days:
             since = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
             params["created_at_min"] = since
-        while True:
-            data = await self._get("/orders.json", params)
-            batch = data.get("orders", [])
-            orders.extend(batch)
-            if len(batch) < 250:
-                break
-            if batch:
-                params["since_id"] = batch[-1]["id"]
-            else:
-                break
-        return orders
+        return await self._page_orders(params)
 
     async def get_customers(self, limit=250, since_id=None):
         params = {"limit": limit}
@@ -298,31 +301,17 @@ class ShopifyClient:
         (ISO timestamp) -- fulfilling an order bumps its updated_at, so this
         catches orders fulfilled anywhere: Shopify admin, the PostEx app, or
         TDPK itself."""
-        orders = []
         params = {"limit": 250, "status": "any", "fulfillment_status": "shipped", "updated_at_min": updated_at_min}
-        while True:
-            data = await self._get("/orders.json", params)
-            batch = data.get("orders", [])
-            orders.extend(batch)
-            if len(batch) < 250:
-                break
-            params["since_id"] = batch[-1]["id"]
-        return orders
+        return await self._page_orders(params)
+
+    async def get_orders_updated_since(self, updated_at_min: str):
+        """Every order (any status) created or changed at/after updated_at_min."""
+        params = {"limit": 250, "status": "any", "updated_at_min": updated_at_min}
+        return await self._page_orders(params)
 
     async def get_all_orders_range(self, from_date: str, to_date: str, status: str = "any"):
         """Get orders within a custom date range (whole Pakistan-time days)."""
-        orders = []
         params = {"limit": 250, "status": status,
                   "created_at_min": f"{from_date}T00:00:00{STORE_UTC_OFFSET}",
                   "created_at_max": f"{to_date}T23:59:59{STORE_UTC_OFFSET}"}
-        while True:
-            data = await self._get("/orders.json", params)
-            batch = data.get("orders", [])
-            orders.extend(batch)
-            if len(batch) < 250:
-                break
-            if batch:
-                params["since_id"] = batch[-1]["id"]
-            else:
-                break
-        return orders
+        return await self._page_orders(params)

@@ -25,6 +25,7 @@ from core.notify import notify_all, send_telegram, format_for_telegram, TELEGRAM
 from core.digest import generate_digest
 from core.filament import deduct_filament_for_order, compute_filament_status, sync_fulfilled_orders
 from core.returns import compute_product_return_breakdown
+from core.orders_store import sync_orders
 from core import bambu_cloud
 from core.gemini_fallback import redact
 from core import risk, costing, seo_queue, seo_overview
@@ -2022,6 +2023,13 @@ async def cron_tick(request: Request):
         fired["risk_alerts"] = await _risk_alerts()
     except Exception as e:
         fired["risk_alert_error"] = redact(e)
+
+    # Save new and changed Shopify orders to our own table, since Shopify only
+    # shows the app the last 60 days (core/orders_store.py).
+    try:
+        fired["orders_saved"] = await sync_orders(db, shopify)
+    except Exception as e:
+        fired["orders_save_error"] = redact(e)
 
     # Filament used by orders fulfilled anywhere (Shopify admin, PostEx app,
     # TDPK) since the last tick. Never blocks the rest of the tick.

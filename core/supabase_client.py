@@ -601,6 +601,11 @@ class Database:
             start += page
         return rows
 
+    # ── Shopify orders copy (shopify_orders_schema.sql, core/orders_store.py) ──
+    async def upsert_shopify_orders(self, rows):
+        for i in range(0, len(rows), 200):
+            await _run(get_client().table("shopify_orders").upsert(rows[i:i + 200], on_conflict="id"))
+
     # ── Social media files (bucket from social_media_schema.sql) ─────────────
     # Instagram and Facebook fetch media by public URL, so edited photos and
     # videos live in a public Supabase Storage bucket. Files sit at the bucket
