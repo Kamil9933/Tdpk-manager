@@ -71,8 +71,8 @@ def test_depreciation_only_while_owned_and_inside_the_period():
 
 def test_sales_and_cash_side_by_side():
     r = report()
-    assert r["revenue"]["shopify"] == 1000 + 2000 + 900 + 600 + 1500 + 800 + 5000 + 3000 + 999
-    assert r["revenue"]["delivery_charged"] == 300 and r["revenue"]["returns_and_cancellations"] == 700
+    assert r["revenue"]["shopify"] == 1000 + 900 + 600 + 1500 + 800 + 5000 + 3000 + 999   # not #1802, it came back
+    assert r["revenue"]["delivery_charged"] == 300 and r["revenue"]["returns_and_cancellations"] == 700 + 2000
     c = r["cash"]
     assert c["cod_delivered"] == 1300 + 1500 + 2000 + 800 and c["paid_online"] == 1500 + 999
     assert c["received"] == c["cod_delivered"] + c["paid_online"]
@@ -88,7 +88,7 @@ def test_every_sale_is_explained():
     from_orders = c["received"] - c["cod_without_shopify_order"]["amount"]
     missing = sum(x["amount"] for x in s["not_in_postex"] if x["reason"] in ("unknown", "unfulfilled"))
     assert r["revenue"]["shopify"] + r["revenue"]["delivery_charged"] == from_orders + missing \
-        + s["returned_but_still_sales_in_shopify"]["amount"] + c["maybe_paid_to_you_directly"]["delivered_with_less_cod"] + s["in_transit"]
+        + c["maybe_paid_to_you_directly"]["delivered_with_less_cod"] + s["in_transit"]
 
 
 def test_sales_that_never_reached_postex():
@@ -97,6 +97,15 @@ def test_sales_that_never_reached_postex():
         "#1806": "cancelled", "#1807": "unfulfilled", "#1808": "unknown", "#1810": "prepaid"}
     assert next(x for x in s["not_in_postex"] if x["order"] == "#1806")["parcel_booked_then_cancelled"]
     assert s["returned_but_still_sales_in_shopify"] == {"orders": 1, "amount": 2000, "list": ["#1802"]}
+
+
+def test_returned_parcel_is_not_a_sale():
+    back = [order(1820, 1300, ship=300)]
+    r = report(orders=back, parcels=[parcel("#1820", "returned", 1300)])
+    assert (r["revenue"]["shopify"], r["revenue"]["delivery_charged"], r["revenue"]["total"]) == (0, 0, 0)
+    assert report(orders=back, parcels=None)["revenue"]["total"] == 1300      # can't know without PostEx, and the note says so
+    cancelled = [order(1821, 1300, net=0, status="voided", cancelled="2026-11-09T00:00:00Z")]
+    assert report(orders=cancelled, parcels=[parcel("#1821", "returned", 1300)])["revenue"]["total"] == 0   # not taken out twice
 
 
 def test_courier_and_per_order():

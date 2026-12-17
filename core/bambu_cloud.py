@@ -128,6 +128,17 @@ async def get_print_status(access_token: str) -> dict:
         return {"http_status": resp.status_code, "raw": _safe_json(resp)}
 
 
+async def get_print_history(access_token: str, limit: int = 100, after=None) -> dict:
+    """Past prints, newest first: id, title, deviceId, status, startTime,
+    endTime, costTime (slicer estimate, seconds) and weight (grams).
+    Community-documented, not officially published."""
+    params = {"limit": limit, **({"after": after} if after else {})}
+    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": UA, "Authorization": f"Bearer {access_token}"}) as client:
+        resp = await client.get(f"{BASE}/v1/user-service/my/tasks", params=params)
+        data = _safe_json(resp)
+        return {"ok": resp.status_code == 200 and "hits" in data, "http_status": resp.status_code, "tasks": data.get("hits") or []}
+
+
 async def get_uid(access_token: str) -> dict:
     """MQTT's cloud username is `u_{uid}` -- this account-profile endpoint is
     the only documented place that number comes from."""

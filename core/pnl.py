@@ -124,7 +124,7 @@ def match_orders(orders, parcels):
 
 def reconcile_sales(matched):
     """Sorts each order by what actually happened to it."""
-    out = {"online_paid": 0.0, "cod_matched": 0.0, "returned_still_sales": [], "cod_shortfall": [],
+    out = {"online_paid": 0.0, "cod_matched": 0.0, "returned_still_sales": [], "returned_goods": 0.0, "returned_delivery": 0.0, "cod_shortfall": [],
            "in_transit": 0.0, "not_in_postex": []}
     for n, m in sorted(matched.items()):
         o, sale = m["order"], _f(m["order"].get("current_total"))
@@ -148,6 +148,8 @@ def reconcile_sales(matched):
             out["in_transit"] += 0 if online else sale
         elif sale > 0 and not online:
             out["returned_still_sales"].append(row)
+            out["returned_goods"] += _f(o.get("current_subtotal"))
+            out["returned_delivery"] += _f(o.get("current_shipping"))
     return out
 
 
@@ -183,7 +185,6 @@ def compute_pnl(from_date, to_date_, orders=(), first_order_date=None, parcels=N
     discounts, net_sales = _sum(in_period, "discounts"), _sum(in_period, "current_subtotal")
     delivery, tax = _sum(in_period, "current_shipping"), _sum(in_period, "tax")
     custom = _sum(custom_orders, "sale_price")
-    total_revenue = round(net_sales + delivery + custom, 2)
     if not first_order_date:
         incomplete.append("No Shopify orders have been saved yet.")
     elif f < first_order_date:
@@ -194,13 +195,16 @@ def compute_pnl(from_date, to_date_, orders=(), first_order_date=None, parcels=N
     if parcels is None:
         courier = _sum(postex_payouts, "fee_deducted")
         booked = []
-        notes.append("PostEx couldn't be reached: courier fees are the ones logged so far, and cash received isn't shown.")
+        notes.append("PostEx couldn't be reached: courier fees are the ones logged so far, cash received isn't shown, and returned parcels still count as sales.")
     else:
         booked = [p for p in parcels if (d := to_date(p.get("transactionDate"))) and f <= d <= t]
         courier = round(sum(parcel_fee(p) for p in booked), 2)
         matched, _ = match_orders(orders, parcels)
         period_names = {str(o["name"]).lstrip("#") for o in in_period}
         rec = reconcile_sales({n: m for n, m in matched.items() if n in period_names})
+        # The parcel came back unpaid, so it isn't a sale even if Shopify still says so.
+        net_sales = round(net_sales - rec["returned_goods"], 2)
+        delivery = round(delivery - rec["returned_delivery"], 2)
         _, unmatched = match_orders(orders, [p for p in booked if p["_bucket"] == "delivered"])
         tracking = {str(p.get("trackingNumber")) for p in booked if p.get("trackingNumber")}
         custom_direct = round(sum(_f(c.get("amount_paid")) for c in custom_orders
@@ -224,6 +228,8 @@ def compute_pnl(from_date, to_date_, orders=(), first_order_date=None, parcels=N
                                                     "list": [r["order"] for r in rec["returned_still_sales"]]},
             "delivered_with_less_cod": rec["cod_shortfall"], "in_transit": round(rec["in_transit"], 2),
         }
+
+    total_revenue = round(net_sales + delivery + custom, 2)
 
     # ── Costs ──
     materials = round(sum(_f(p.get("total_cost")) for p in vendor_purchases

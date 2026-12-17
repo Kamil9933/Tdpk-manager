@@ -28,6 +28,7 @@ from core.filament import deduct_filament_for_order, compute_filament_status, sy
 from core.returns import compute_product_return_breakdown
 from core.orders_store import sync_orders
 from core.print_data import sync_print_data
+from core.print_log import sync_print_log
 from core import bambu_cloud
 from core.gemini_fallback import redact
 from core import risk, costing, seo_queue, seo_overview
@@ -2070,6 +2071,12 @@ async def cron_tick(request: Request):
         fired["media_deleted"] = len(await db.purge_old_media(MEDIA_RETENTION_DAYS))
     except Exception as e:
         fired["media_cleanup_error"] = redact(e)
+
+    # Print hours per printer, from Bambu's print history (core/print_log.py).
+    try:
+        fired["prints_logged"] = await sync_print_log(db)
+    except Exception as e:
+        fired["print_log_error"] = redact(e)
 
     fired["printers_polled"] = await _poll_bambu_printers()
     fired["queue_synced"] = await _sync_queue_with_printers()

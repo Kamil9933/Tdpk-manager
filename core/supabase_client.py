@@ -228,11 +228,31 @@ class Database:
             "log_date": log_date or datetime.utcnow().date().isoformat(), "notes": notes,
         }
         await _run(get_client().table("printer_usage_logs").insert(row))
-        # keep the cached running total on the printer row in sync
-        current = await _run(get_client().table("printers").select("total_hours").eq("id", printer_id))
-        total = float((current.data[0]["total_hours"] if current.data else 0) or 0) + float(hours)
+        return await self._refresh_printer_hours(printer_id)
+
+    async def _refresh_printer_hours(self, printer_id):
+        """total_hours is always the sum of the log, so it can't drift."""
+        total, page = 0.0, 1000
+        for i in range(0, 100 * page, page):
+            r = await _run(get_client().table("printer_usage_logs").select("hours").eq("printer_id", printer_id)
+                           .order("id").range(i, i + page - 1))
+            total += sum(float(x["hours"] or 0) for x in r.data or [])
+            if len(r.data or []) < page:
+                break
+        total = round(total, 2)
         await _run(get_client().table("printers").update({"total_hours": total}).eq("id", printer_id))
         return total
+
+    async def logged_print_ids(self):
+        """Ids of the latest prints already logged from Bambu's history."""
+        r = await _run(get_client().table("printer_usage_logs").select("bambu_task_id")
+                       .not_.is_("bambu_task_id", "null").order("started_at", desc=True).limit(1000))
+        return {x["bambu_task_id"] for x in r.data or []}
+
+    async def save_prints(self, rows):
+        await _run(get_client().table("printer_usage_logs").upsert(rows, on_conflict="bambu_task_id", ignore_duplicates=True))
+        for pid in {r["printer_id"] for r in rows}:
+            await self._refresh_printer_hours(pid)
 
     async def list_printer_usage(self, printer_id):
         return await self._list_ranged("printer_usage_logs", "log_date", eq={"printer_id": printer_id})
