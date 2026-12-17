@@ -76,7 +76,8 @@ async def match_filament_for_line_item(db, line_item):
 
 
 async def deduct_filament_for_order(db, shopify, order_id, order=None):
-    """Logs filament used by a fulfilled order -- idempotent per order (checks
+    """Logs filament used by a fulfilled order, for line items the print
+    queue doesn't cover (those are logged when printed). Idempotent per order (checks
     order_has_filament_consumption first), so a retry, a double-click, or the
     cron sync seeing an order TDPK already fulfilled never double-deducts.
     Called by both TDPK fulfill paths and by sync_fulfilled_orders below
@@ -91,9 +92,15 @@ async def deduct_filament_for_order(db, shopify, order_id, order=None):
         o = order
         line_items = o.get("line_items", [])
 
+        try:
+            by_queue = await db.queue_filament_items(order_id)
+        except Exception:
+            by_queue = set()
         logged = 0
         needs_review = 0
         for li in line_items:
+            if str(li.get("id")) in by_queue:
+                continue  # the print queue logs it when it's printed
             qty = int(li.get("quantity") or 1)
             filament_type_id, grams_per_unit, matched = await match_filament_for_line_item(db, li)
             await db.create_filament_consumption({
@@ -231,3 +238,17 @@ def compute_filament_status(filament_types, purchases, consumption, lead_time_da
     results.sort(key=lambda r: (not r["needs_reorder"],
                                  r["projected_days_left"] if r["projected_days_left"] is not None else float("inf")))
     return results
+
+
+def add_reserved(status, available):
+    """Adds the grams open queue jobs need (filament_available) to each
+    type: reserved_grams, and available_grams = stock - reserved."""
+    by_type = {}
+    for a in available or []:
+        for tid in a.get("filament_type_ids") or []:
+            by_type[str(tid)] = float(a.get("reserved") or 0)
+    for s in status:
+        r = by_type.get(str(s["id"]), 0.0)
+        s["reserved_grams"] = round(r, 1)
+        s["available_grams"] = round(s["in_stock_grams"] - r, 1)
+    return status

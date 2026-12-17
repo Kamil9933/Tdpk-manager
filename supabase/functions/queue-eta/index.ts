@@ -1,9 +1,13 @@
-// Hourly queue update, run by Supabase (queue_eta_schema.sql schedules it).
-//   1. Print times: tdpk.print_minutes / tdpk.grams of the open jobs' variants.
-//   2. PostEx tracking numbers for jobs that have none yet.
-//   3. Shop metafield tdpk.queue: {hours_ahead, printers, hours_per_day, updated_at}.
-// Runs at most once every 50 minutes however often it's called, so it can be
-// public. Logins are Edge Function secrets: SHOPIFY_STORE, and SHOPIFY_TOKEN or
+// Queue update, called every 5 minutes by Supabase (queue_sliced_schema.sql).
+// Runs when the queue changed (at most every 4 minutes) and at least hourly,
+// however often it's called, so it can be public.
+//   1. Sizes of new jobs whose order isn't saved yet, straight from Shopify.
+//   2. tdpk.print_minutes / tdpk.grams of the open jobs' variants. The
+//      database puts them on the jobs.
+//   3. PostEx tracking numbers for jobs that have none yet.
+//   4. Shop metafield tdpk.queue (queue_publish): hours ahead, hours per
+//      printer and colours running low. No minutes or grams.
+// Logins are Edge Function secrets: SHOPIFY_STORE, and SHOPIFY_TOKEN or
 // SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET, and POSTEX_TOKEN.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -63,6 +67,25 @@ async function printTimes(token: string) {
   return rows.filter((r) => r.print_minutes).length;
 }
 
+async function jobVariants(token: string) {
+  const { data: jobs, error } = await db.rpc("queue_jobs_without_variant");
+  if (error) throw new Error(error.message);
+  const out: Record<string, string | null>[] = [];
+  for (let i = 0; i < jobs.length; i += 100) {
+    const part = jobs.slice(i, i + 100);
+    const d = await gql(token, `query($ids: [ID!]!) { nodes(ids: $ids) { ... on LineItem { id variantTitle variant { id } product { id } } } }`,
+      { ids: part.map((j: { item_id: string }) => `gid://shopify/LineItem/${j.item_id}`) });
+    d.nodes.forEach((n: { variantTitle?: string; variant?: { id: string }; product?: { id: string } } | null, k: number) => {
+      if (n?.variant?.id) out.push({ id: part[k].legacy_id, variant_id: n.variant.id.split("/").pop() ?? null,
+        variant_title: n.variantTitle ?? null, product_id: n.product?.id.split("/").pop() ?? null });
+    });
+  }
+  if (!out.length) return 0;
+  const { data, error: e } = await db.rpc("queue_set_variants", { p: out });
+  if (e) throw new Error(e.message);
+  return data;
+}
+
 async function trackingNumbers() {
   const day = (d: Date) => d.toISOString().slice(0, 10);
   const q = { orderStatusId: "0", startDate: day(new Date(Date.now() - 30 * 864e5)), endDate: day(new Date(Date.now() + 864e5)) };
@@ -83,9 +106,8 @@ async function trackingNumbers() {
 }
 
 async function shopMetafield(token: string) {
-  const { data: plan, error } = await db.rpc("queue_plan");
+  const { data: value, error } = await db.rpc("queue_publish");
   if (error) throw new Error(error.message);
-  const value = { hours_ahead: plan.hours_ahead, printers: plan.printers, hours_per_day: plan.hours_per_day, updated_at: new Date().toISOString() };
   const shop = (await gql(token, "{ shop { id } }")).shop.id;
   const d = await gql(token, `mutation($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $m) { userErrors { field message } } }`,
     { m: [{ ownerId: shop, namespace: "tdpk", key: "queue", type: "json", value: JSON.stringify(value) }] });
@@ -96,13 +118,14 @@ async function shopMetafield(token: string) {
 Deno.serve(async () => {
   const { data: go, error } = await db.rpc("eta_claim");
   if (error) return Response.json({ error: "database" }, { status: 500 });
-  if (!go) return Response.json({ skipped: "ran less than 50 minutes ago" });
+  if (!go) return Response.json({ skipped: "nothing changed" });
   const out: Record<string, unknown> = {};
   const step = async (name: string, f: () => Promise<unknown>) => {
     try { out[name] = await f(); } catch (e) { out[`${name}_error`] = String((e as Error).message ?? e).slice(0, 300); }
   };
   let token = "";
   await step("shopify_login", async () => { token = await shopifyToken(); return true; });
+  if (token) await step("job_variants", () => jobVariants(token));
   if (token) await step("print_times", () => printTimes(token));
   if (env("POSTEX_TOKEN")) await step("tracking_filled", trackingNumbers);
   if (token) await step("queue_metafield", () => shopMetafield(token));

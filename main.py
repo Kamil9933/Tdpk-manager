@@ -24,7 +24,7 @@ from core.mcp_server import build_mcp_server, MCPAuthMiddleware
 from core.agent import run_agent_turn, AgentUnavailableError
 from core.notify import notify_all, send_telegram, format_for_telegram, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_CHAT_ID
 from core.digest import generate_digest
-from core.filament import deduct_filament_for_order, compute_filament_status, sync_fulfilled_orders
+from core.filament import deduct_filament_for_order, compute_filament_status, sync_fulfilled_orders, add_reserved
 from core.returns import compute_product_return_breakdown
 from core.orders_store import sync_orders
 from core.print_data import sync_print_data
@@ -1479,7 +1479,12 @@ async def filament_status_route(lead_time_days: int = 14, session=Depends(verify
     types = await db.list_filament_types()
     purchases = await db.list_filament_purchases()
     consumption = await db.list_filament_consumption(days=60)
-    return {"status": compute_filament_status(types, purchases, consumption, lead_time_days=lead_time_days)}
+    status = compute_filament_status(types, purchases, consumption, lead_time_days=lead_time_days)
+    try:
+        add_reserved(status, await db.filament_available())
+    except Exception:
+        pass  # stock still shows without the queue's bookings
+    return {"status": status}
 
 @app.get("/api/accounting/filament-needs-review")
 async def filament_needs_review_route(session=Depends(verify_session)):

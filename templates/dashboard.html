@@ -2199,6 +2199,7 @@ async function loadAccFilament(){
       <div class="metric-card ${s.needs_reorder?'red':'green'}">
         <div class="m-label">${s.material} ${s.color}</div>
         <div class="m-value" style="font-size:16px">${s.in_stock_grams.toLocaleString()}g</div>
+        ${s.reserved_grams?`<div class="m-sub">${s.reserved_grams.toLocaleString()}g booked by the queue, ${s.available_grams.toLocaleString()}g free</div>`:''}
         <div class="m-sub">${s.projected_days_left!==null?`~${s.projected_days_left}d left`:'no recent usage'}${s.needs_reorder?` · buy ${s.suggested_purchase_spools} spool(s)`:''}</div>
       </div>`).join('')}</div>`:'<div style="text-align:center;padding:1rem;color:var(--muted)">No filament types set up yet — add one below.</div>'}
 
@@ -3312,7 +3313,7 @@ function planHtml(j){
   if(p.end) bits.push(`🖨 ${String(p.printer).replace(/</g,'&lt;')}, ${t(p.start)} to ${t(p.end)} (${+(+p.hours).toFixed(1)} h)`);
   if(p.source==='none') bits.push('Nothing to print');
   if(p.ready) bits.push(`ready ${new Date(p.ready+'T12:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'})}`);
-  return `<div style="font-size:11px;margin-top:3px">${bits.join(' · ')}${p.source==='default'?' <span style="color:var(--amber,#e0a030)">· guessed time, needs review</span>':''}</div>`;
+  return `<div style="font-size:11px;margin-top:3px">${bits.join(' · ')}${p.source==='estimated'||p.source==='default'?' <span style="color:var(--amber,#e0a030)">· estimated 2 h, needs a slice</span>':p.source==='sliced'?' · sliced':''}</div>`;
 }
 function setQueueStatusFilter(s){
   Q_STATUS=s;
@@ -3336,7 +3337,8 @@ async function loadQueue(){
     <div class="metric-card blue"><div class="m-label">Queued</div><div class="m-value">${bs.queued||0}</div></div>
     <div class="metric-card green"><div class="m-label">Printing</div><div class="m-value">${bs.printing||0}</div></div>
     ${d.plan?`<div class="metric-card"><div class="m-label">Print hours ahead</div><div class="m-value">${d.plan.hours_ahead}</div></div>
-    <div class="metric-card"><div class="m-label">Guessed print times</div><div class="m-value">${d.plan.missing_times}</div></div>`:''}
+    <div class="metric-card"><div class="m-label">Need a slice</div><div class="m-value">${d.plan.missing_times}</div></div>
+    <div class="metric-card"><div class="m-label">Hours per printer</div><div class="m-value" style="font-size:16px">${(d.plan.printer_free_in_hours||[]).join(' / ')}</div></div>`:''}
     <div class="metric-card purple"><div class="m-label">Done, unshipped</div><div class="m-value">${bs.done||0}</div></div>
     ${Object.entries(sum.by_printer||{}).map(([p,n])=>`<div class="metric-card"><div class="m-label">${p}</div><div class="m-value">${n}</div></div>`).join('')}
   `;

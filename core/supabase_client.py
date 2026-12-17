@@ -511,12 +511,29 @@ class Database:
         await self._update("filament_consumption", consumption_id, data)
 
     async def order_has_filament_consumption(self, shopify_order_id):
+        """Logged at fulfilment already. Rows the print queue wrote don't count."""
         try:
             res = (await _run(get_client().table("filament_consumption").select("id")
-                   .eq("shopify_order_id", shopify_order_id).limit(1)))
+                   .eq("shopify_order_id", shopify_order_id).is_("print_queue_id", "null").limit(1)))
             return bool(res.data)
         except Exception:
             return False
+
+    async def queue_filament_items(self, shopify_order_id):
+        """Line items whose filament the print queue logs when they're printed:
+        still in the queue, or already logged by it. A job printed before that
+        started (no queue row) is left to fulfilment."""
+        jobs = (await _run(get_client().table("print_queue").select("id,shopify_item_id,status")
+                .eq("shopify_order_id", str(shopify_order_id)))).data or []
+        logged = {r["print_queue_id"] for r in ((await _run(get_client().table("filament_consumption")
+                  .select("print_queue_id").eq("shopify_order_id", shopify_order_id)
+                  .not_.is_("print_queue_id", "null"))).data or [])}
+        return {str(j["shopify_item_id"]) for j in jobs if j.get("shopify_item_id")
+                and (j["status"] in ("queued", "printing", "paused", "failed") or j["id"] in logged)}
+
+    async def filament_available(self):
+        """Per colour: stock, grams the open jobs still need, what's left."""
+        return (await _run(get_client().rpc("filament_available"))).data or []
 
     async def get_product_filament_link(self, product_id, variant_id=None):
         try:

@@ -57,3 +57,32 @@ def test_expired_login_is_reported(monkeypatch):
     history(monkeypatch, [], ok=False)
     with pytest.raises(RuntimeError, match="401"):
         asyncio.run(L.sync_print_log(Db(), NOW))
+
+
+# ── Filament on printed queue jobs ──
+import asyncio
+from core import filament
+
+
+def test_reserved_grams_come_off_stock():
+    status = [{"id": "a", "in_stock_grams": 1400.0}, {"id": "b", "in_stock_grams": 950.0}]
+    filament.add_reserved(status, [{"filament_type_ids": ["a"], "reserved": 227.8}])
+    assert status[0]["reserved_grams"] == 227.8 and status[0]["available_grams"] == 1172.2
+    assert status[1]["reserved_grams"] == 0 and status[1]["available_grams"] == 950.0
+
+
+def test_fulfilment_skips_lines_the_queue_logs():
+    logged = []
+
+    class DB:
+        async def order_has_filament_consumption(self, oid): return False
+        async def queue_filament_items(self, oid): return {"11"}
+        async def get_product_filament_link(self, pid, vid=None): return None
+        async def list_filament_types(self): return []
+        async def get_cost_settings(self): return {}
+        async def create_filament_consumption(self, row): logged.append(row)
+
+    order = {"name": "#1", "line_items": [{"id": 11, "quantity": 1, "title": "Printed"},
+                                          {"id": 12, "quantity": 1, "title": "Stock item"}]}
+    r = asyncio.run(filament.deduct_filament_for_order(DB(), None, 5, order=order))
+    assert r["ok"] and r["logged"] == 1 and [x["product_title"] for x in logged] == ["Stock item"]
