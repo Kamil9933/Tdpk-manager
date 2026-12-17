@@ -27,6 +27,7 @@ from core.digest import generate_digest
 from core.filament import deduct_filament_for_order, compute_filament_status, sync_fulfilled_orders
 from core.returns import compute_product_return_breakdown
 from core.orders_store import sync_orders
+from core.print_data import sync_print_data
 from core import bambu_cloud
 from core.gemini_fallback import redact
 from core import risk, costing, seo_queue, seo_overview
@@ -1647,7 +1648,11 @@ async def list_queue(background_tasks: BackgroundTasks, status: str = None, prin
         pass  # a refresh problem must never stop the queue from loading
     statuses = [s.strip() for s in status.split(",")] if status else None
     jobs = await db.list_queue(statuses=statuses, printer=printer)
-    return {"jobs": jobs}
+    try:
+        plan = await db.queue_plan()
+    except Exception:
+        plan = None  # show the queue even when the plan can't be worked out
+    return {"jobs": jobs, "plan": plan}
 
 @app.get("/api/queue/summary")
 async def queue_summary(session=Depends(verify_session)):
@@ -2044,6 +2049,12 @@ async def cron_tick(request: Request):
         fired["orders_saved"] = await sync_orders(db, shopify)
     except Exception as e:
         fired["orders_save_error"] = redact(e)
+
+    # Real print times for the open queue (core/print_data.py).
+    try:
+        fired["print_times"] = await sync_print_data(db, shopify)
+    except Exception as e:
+        fired["print_times_error"] = redact(e)
 
     # Filament used by orders fulfilled anywhere (Shopify admin, PostEx app,
     # TDPK) since the last tick. Never blocks the rest of the tick.

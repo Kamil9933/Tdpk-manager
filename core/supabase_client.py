@@ -263,6 +263,20 @@ class Database:
         except Exception:
             return []
 
+    async def queue_plan(self):
+        """Print times and the two-printer plan (queue_plan_schema.sql), keyed by
+        legacy_id. q shows the same one."""
+        return (await _run(get_client().rpc("queue_plan", {}))).data
+
+    async def queue_variant_ids(self):
+        return (await _run(get_client().rpc("queue_variant_ids", {}))).data or []
+
+    async def save_variant_print_data(self, data):
+        now = datetime.utcnow().isoformat()
+        rows = [{"variant_id": v, **d, "checked_at": now} for v, d in data.items()]
+        if rows:
+            await _run(get_client().table("variant_print_data").upsert(rows))
+
     async def get_queue_job(self, job_id):
         res = await _run(get_client().table("print_queue").select("*").eq("id", job_id))
         return res.data[0] if res.data else None
